@@ -1,0 +1,74 @@
+# CRITICAL: Python cache files (deployment issue fix)
+__pycache__
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+*.pyo
+
+# Virtual environments
+.venv
+.venv/
+venv
+venv/
+env
+env/
+
+# Git and version control
+.git
+.git/
+.gitignore
+
+# VS Code
+.vscode
+.vscode/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+
+# Documentation files
+*.md
+README.md
+CHANGELOG.md
+DEPLOYMENT_FIX.md
+DEPLOYMENT_ISSUES_ANALYSIS.md
+URGENT_STORAGE_FIX.md
+
+# Environment and configuration files
+environment-variables.json
+local.settings.json
+.env
+.env.*
+
+# Deployment and build scripts
+Deploy-*.ps1
+build.ps1
+*.sh
+
+# Test files
+test_*.py
+*_test.py
+*_tests.py
+tests/
+test/
+
+# Python build artifacts
+build/
+dist/
+*.egg-info/
+
+# IDE files
+.idea/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Backup files
+*.bak
+*.backup
