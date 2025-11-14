@@ -15,6 +15,7 @@ requests>=2.28.0
 # PDF Processing Dependencies
 PyMuPDF>=1.23.0  # For PDF processing and compression
 Pillow>=10.0.0   # For image optimization during compression
+PyPDF2>=3.0.0    # For PDF chunking and manipulation
 
 # JSON handling (included in Python standard library, but explicit for clarity)
 # json - standard library

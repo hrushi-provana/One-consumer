@@ -1,338 +1,229 @@
-# One-consumer
-=======
-# Unified Document Processor Azure Function
+# Document Processing Azure Function# Simplified Document Processor
 
-A unified Azure Function App that processes documents through both stamping and classification services **in parallel** from a single queue trigger. Both services run concurrently from the same message, with combined results stored together and a single WMT database update.
 
-## Architecture Overview
 
-```
-┌─────────────────┐    ┌────────────────────────────────────┐    ┌───────────────────┐
-│ Splitting       │    │ Unified Parallel Processing        │    │ Classification    │
-│ Storage         │───▶│ ┌────────────┐ ┌────────────────┐ │───▶│ Storage           │
-│ (splittingstorage)│    │ │ Stamping   │ │ Classification │ │    │ (classificationstorage)│
-└─────────────────┘    │ │ Service    │ │ Service        │ │    └───────────────────┘
-        │               │ └────────────┘ └────────────────┘ │             │
-        ▼               └────────────────────────────────────┘             ▼
-┌─────────────────┐                     │                           ┌───────────────────┐
-│ Single Queue    │                     │                           │ Combined Results: │
-│ (stampinputqueue)│◄────────────────────┼───────────────────────────│ • Stamped PDF     │
-└─────────────────┘                     │                           │ • Classification  │
-        │                               │                           │ • Single WMT      │
-        ▼                               ▼                           │   Update          │
-┌─────────────────┐              ┌─────────────────┐                └───────────────────┘
-│ Unified Queue   │              │ Parallel        │
-│ Trigger         │              │ Processing      │
-│ - Single Entry  │              │ ┌─────────────┐ │
-│ - CloudEvents   │              │ │ Async Tasks │ │
-│ - PDF Parsing   │              │ │ • Stamping  │ │
-└─────────────────┘              │ │ • Classification│ │
-                                 │ └─────────────┘ │
-                                 └─────────────────┘
-```
+Azure Function that processes PDFs through stamping, classification, and WMT database integration.A streamlined Azure Function that processes documents through both stamping and classification APIs from a single queue trigger.
 
-## Unified Parallel Processing
 
-### Key Architecture Changes
-- **Single Queue Trigger**: `stampinputqueue` is the only entry point
-- **Parallel Execution**: Both stamping and classification run concurrently using `asyncio.gather()`
-- **Combined Results**: Final stamped + classified PDF stored in `classificationstorage`
-- **Single WMT Update**: One database transaction with combined results from both services
-- **Source Container**: PDFs come directly from `splittingstorage` (no intermediate storage)
-  - WMT workflow integration
-  - SharePoint exception handling
-  - Metadata JSON management
-  - Authentication with WMT API
 
-## Key Features
+## Features## ✅ Simplified Architecture
 
-### Parallel Processing
-- Both services run independently with separate queue triggers
-- No blocking dependencies between stamping and classification
-### Unified Document Processor
-- **Input**: PDF files from `splittingstorage` container via `stampinputqueue`
-- **Processing**: Both stamping and classification execute in parallel from same queue message
-- **Output**: Final PDF (stamped + classified) to `classificationstorage` container
-- **Features**:
-  - **Parallel Processing**: Stamping and classification run concurrently using `asyncio.gather()`
-  - **CloudEvents v1.0**: Parse incoming queue messages
-  - **Configurable Stamping**: Text, shape, and API integration
-  - **ML Classification**: PDF analysis with retry logic and compression
-  - **Combined Results**: Single output file with both operations applied
-  - **Single WMT Update**: One database transaction with combined results
-  - **Comprehensive Error Handling**: Handles partial success scenarios
-  - **Metadata Management**: Complete processing history and results
-  - **Authentication**: WMT API login with bearer token support
-  - **SharePoint Integration**: Exception handling with file movement
 
-## Processing Scenarios
 
-### 1. Full Success (Both Services Complete)
-- Stamped + classified PDF stored in `classificationstorage`
-- Single WMT update with completion status
-- Source file cleanup
-- Full metadata preservation
+- **Stamping**: Adds "RECEIVED" watermark to PDFs```
 
-### 2. Partial Success (One Service Fails)
-- **Stamping succeeds, Classification fails**: Stamped PDF stored with exception status
-- **Classification succeeds, Stamping fails**: Original PDF + classification stored with exception status
-- WMT updated with exception status
-- Failed files moved to SharePoint exception folder
+- **Classification**: AI-powered document categorization  splittingstorage → stampinputqueue → [Single Function] → classificationstorage
 
-### 3. Complete Failure (Both Services Fail)
-- WMT updated with exception status
-- Files moved to SharePoint exception folder
-- Combined error details logged
+- **WMT Integration**: Updates or creates transactions in WMT database                                          ↓
 
-## Key Features
+- **PDF Chunking**: Handles large PDFs (>25MB) automatically                                    [Direct API Calls]
 
-### True Parallel Processing
-- Single queue trigger eliminates sequential dependency
-- Both services start simultaneously from the same message
-- `asyncio.gather()` ensures concurrent execution
-- Results combined only after both operations complete
-- Significantly reduced total processing time
+- **UUID Fallback**: Generates file_id if not present in metadata                                    • Stamping API
 
-### Intelligent Result Handling
-- **Both succeed**: Stamped + classified PDF in final container
-- **Partial success**: Best available result with proper status tracking
-- **Both fail**: Comprehensive error reporting and cleanup
+                                    • Classification API  
 
-### Enhanced Performance
-- No intermediate storage requirements
-- Reduced queue processing overhead
-- Parallel API calls minimize wait times
-- Efficient resource utilization
-
-### Shared Infrastructure
-- Common blob storage operations
-- Unified configuration management
-- Consistent error handling and logging
-- Shared API notification system
-
-### Advanced Error Handling
-- Comprehensive exception handling for all scenarios
-- SharePoint integration for failed file processing
-- WMT workflow updates with detailed status tracking
-- Retry mechanisms with exponential backoff
-- Detailed logging and monitoring for both services
-
-### Configuration Management
-- Single unified configuration file
-- Environment-specific settings support
-- Configuration validation on startup
-- Health check endpoint for monitoring unified service
-
-## File Structure
+## Architecture                                    • WMT Database Update
 
 ```
-unified-document-processor/
-├── function_app.py              # Main Azure Function app with unified queue trigger
-├── config.py                    # Unified configuration management
-├── unified_processor.py         # Core unified parallel processing service
-├── shared_utils.py             # Common utilities for both services
-├── auth.py                     # Authentication helper for WMT API
-├── stamping_service.py         # PDF stamping service implementation
-├── classification_service.py    # PDF classification service implementation
-├── requirements.txt            # Python dependencies
-├── host.json                   # Function app configuration
-├── local.settings.json         # Local development settings template
-└── README.md                   # This documentation
+
 ```
 
-## Environment Variables
+Queue (stampinputqueue) → Download PDF → Parallel Processing → Upload → WMT Update## 🚀 Key Features
 
-### Storage Configuration
-- `AzureWebJobsStorage`: Azure Storage connection string for queues and functions
-- `SOURCE_CONTAINER`: Container for input files (default: `splittingstorage`)
-- `STAMPED_CONTAINER`: Container for stamped files (default: `stampedstorage`)
-- `CLASSIFICATION_CONTAINER`: Container for classified files (default: `classificationstorage`)
+                              ↓              ↓                    ↓         ↓
 
-### Queue Configuration
-- `STAMPING_QUEUE_NAME`: Single queue for unified processing (default: `stampinputqueue`)
-- `CLASSIFICATION_QUEUE_NAME`: Legacy - not used in unified architecture
+                        Get file_id   Stamping API      classificationstorage- **Single Queue Entry**: Only `stampinputqueue` triggers processing
 
-### Stamping Service Configuration
-- `STAMPING_API_URL`: External stamping API endpoint
-- `STAMPING_API_TIMEOUT`: API timeout in seconds (default: 300)
-- `STAMP_SHAPE`: Stamp shape (default: `received`)
-- `STAMP_LINE1`: First line of stamp text (default: `RECEIVED`)
-- `STAMP_LINE2`: Second line of stamp text (default: `Gurstel Law Firm, P.C.`)
+                        Get existing  Classification API- **Direct API Calls**: No service wrapper classes or complex orchestration
 
-### Classification Service Configuration
-- `CLASSIFICATION_API_URL`: External classification API endpoint
-- `CLASSIFICATION_API_TIMEOUT`: API timeout in seconds (default: 900)
-- `MAX_FILE_SIZE_MB`: File size threshold for compression (default: 25.0)
-- `COMPRESSION_DPI`: DPI for PDF compression (default: 150)
-- `COMPRESSION_JPEG_QUALITY`: JPEG quality for compression (default: 85)
+                        transaction- **Two Containers**: Source → Final output (no intermediate storage)
 
-### WMT API Configuration
-- `LOGIN_URL`: WMT login API endpoint
-- `LOGIN_EMAIL`: WMT login email
-- `LOGIN_PASSWORD`: WMT login password
-- `TRANSACTION_URL`: WMT transaction API endpoint
-- `PROCESS_CODE`: Process code for WMT (default: 715)
-- `ORG_ID`: Organization ID (default: 4)
-- `CLIENT_ID`: Client ID (default: 714)
+```- **Parallel Processing**: Both APIs called simultaneously using `asyncio.gather()`
 
-### Shared API Configuration
-- `EXCEPTION_API_URL`: Exception handling API endpoint
-- `FILE_SHARE_ENDPOINT`: SharePoint file upload API endpoint
-- `EXCEPTION_API_TIMEOUT`: Exception API timeout (default: 60)
+- **Fixed Classification Parsing**: Correctly extracts category, subcategory, and confidence
 
-## Deployment
+## Quick Start- **Simple WMT Integration**: Direct database updates with classification results
 
-### Prerequisites
-1. Azure Functions Core Tools v4
-2. Python 3.9 or higher
-3. Azure Storage Account with required containers
-4. Azure Function App with Python 3.9+ runtime
 
-### Local Development
-1. Copy `local.settings.json` and update with your configuration
-2. Install dependencies: `pip install -r requirements.txt`
-3. Start local development: `func start`
 
-### Azure Deployment
-1. Deploy using Azure Functions Core Tools:
-   ```bash
-   func azure functionapp publish <function-app-name>
-   ```
-2. Configure environment variables in Azure portal or using ARM templates
-3. Verify deployment using health check endpoint: `https://<app-name>.azurewebsites.net/api/health`
+### Local Development## 📁 Project Structure
+
+
+
+1. Install dependencies:```
+
+```bashsimplified-document-processor/
+
+pip install -r requirements.txt├── function_app.py              # Main Azure Function (single entry point)
+
+```├── config.py                    # Essential configuration only
+
+├── requirements.txt             # Python dependencies
+
+2. Update `local.settings.json` with your configuration├── host.json                   # Function app configuration
+
+├── local.settings.json         # Local development settings
+
+3. Run locally:└── README.md                   # This documentation
+
+```bash```
+
+func start
+
+```## 🔧 Configuration
+
+
+
+### Deploy to Azure### Environment Variables
+
+
+
+```bash#### Storage (Essential Only)
+
+func azure functionapp publish <function-app-name>- `AzureWebJobsStorage`: Azure Storage connection string
+
+```- `SOURCE_CONTAINER`: Input container (default: `splittingstorage`)
+
+- `CLASSIFICATION_CONTAINER`: Output container (default: `classificationstorage`)
+
+## Configuration
+
+#### Queue (Single Entry Point)
+
+Key environment variables in `local.settings.json`:- `STAMPING_QUEUE_NAME`: Processing queue (default: `stampinputqueue`)
+
+
+
+```json#### APIs
+
+{- `STAMPING_API_URL`: External stamping API endpoint
+
+  "AzureWebJobsStorage": "<connection_string>",- `CLASSIFICATION_API_URL`: External classification API endpoint
+
+  "SOURCE_CONTAINER": "splittingstorage",- `LOGIN_URL`: WMT database login endpoint
+
+  "CLASSIFICATION_CONTAINER": "classificationstorage",- `TRANSACTION_URL`: WMT database transaction endpoint
+
+  "METADATA_CONTAINER": "jsonfiles",
+
+  "STAMPING_QUEUE_NAME": "stampinputqueue",## 📊 Processing Flow
+
+  
+
+  "STAMPING_API_URL": "https://<stamping-api>.azurewebsites.net/api/stamp",1. **Message Received**: From `stampinputqueue`
+
+  "CLASSIFICATION_API_URL": "https://<classification-api>.azurewebsites.net/api/pdf?code=<key>",2. **PDF Downloaded**: From `splittingstorage` container
+
+  3. **APIs Called**: Stamping + Classification in parallel
+
+  "LOGIN_URL": "http://<wmt-server>/api/Session/login",4. **Classification Parsed**: Correctly extracts:
+
+  "TRANSACTION_URL": "http://<wmt-server>/api/Transaction",   - Category (e.g., "Stipulations")
+
+  "CLIENT_NAME": "Your Client Name",   - Subcategory (e.g., "Application for Stipulated Judgment...")
+
+  "CLIENT_ID": "714",   - Confidence (e.g., 95.0 from "95/100")
+
+  "PROCESS_CODE": "715"5. **Final PDF Uploaded**: To `classificationstorage` with metadata
+
+}6. **Database Updated**: WMT with combined results
+
+```
+
+## 🎯 Benefits of Simplification
+
+## Processing Flow
+
+- **90% Less Code**: From 2000+ lines to ~400 lines
+
+1. **Queue Trigger**: CloudEvent from Azure Storage blob creation- **No Intermediate Storage**: Direct source → final
+
+2. **Metadata Check**: Gets `file_id` from blob metadata (or generates UUID)- **Single Entry Point**: One queue, one function
+
+3. **Transaction Retrieval**: Downloads existing JSON from jsonfiles (if exists)- **Faster Processing**: No overhead from wrapper classes
+
+4. **PDF Processing**: Parallel stamping + classification- **Easier Debugging**: All logic in one place
+
+5. **Upload**: Saves final PDF to classificationstorage- **Correct Classification**: Fixed parsing for API response
+
+6. **WMT Update**: Updates/creates transaction with results- **Simpler Configuration**: Only essential settings
+
+7. **Save JSON**: Stores transaction in jsonfiles container
+
+## 🚀 Usage
+
+## Endpoints
+
+### Start the Function
+
+- `POST /api/processDocumentFixed` - Queue-triggered processing```bash
+
+- `GET /api/health` - Health check endpointfunc start
+
+```
 
 ## Monitoring
 
-### Health Check Endpoint
-- **URL**: `/api/health`
-- **Method**: GET
-- **Auth**: Anonymous
-- **Returns**: Unified service health status and configuration validation
-- **New Fields**: Shows parallel processing status and unified architecture info
+### Monitor Processing
 
-### Configuration Info Endpoint  
-- **URL**: `/api/config`
-- **Method**: GET
-- **Auth**: Function level
-- **Returns**: Detailed unified processing configuration (no sensitive data)
-- **New Fields**: Processing flow, parallel services status, single queue configuration
+### Success IndicatorsCheck logs for:
 
-### Application Insights
-- Enhanced logging for parallel processing scenarios
-- Custom metrics for combined success/failure rates
-- Performance tracking for concurrent API calls and processing times
-- Parallel execution timing and efficiency metrics
+``````
 
-## Error Handling
+✅ WMT authentication successful✅ SUCCESSFULLY EXTRACTED: Category='Stipulations', Subcategory='Application for...', Confidence=95.0
 
-### Unified Processing Errors
-- **Full Success**: Both services complete, final PDF saved with combined results
-- **Partial Success**: One service succeeds, best available result saved with exception status
-- **Complete Failure**: Both services fail, comprehensive error reporting and cleanup
-- **Timeout Handling**: Individual service timeouts handled gracefully
-- **API Failures**: Detailed error logging for both stamping and classification APIs
+✅ WMT transaction updated/created successfullyCategory: Stipulations
 
-### Exception Management
-- SharePoint integration for failed file processing (categorized by service)
-- WMT workflow updated with appropriate status codes and error details
-- Source files cleaned up only after successful processing or moved to exception handling
-- Detailed logging with service-specific error categorization
+✅ Transaction JSON uploadedSubcategory: Application for Stipulated Judgment and Conditional Agreement not to Record or Execute
 
-## Data Flow
+```Confidence: 95.0
 
-1. **File Upload**: Files uploaded to `splittingstorage` trigger CloudEvents
-2. **Unified Queue Processing**: Events sent to `stampinputqueue` (single entry point)
-3. **Parallel Processing**: 
-   - Stamping and classification services execute concurrently
-   - Both services process the same source PDF from `splittingstorage`
-   - `asyncio.gather()` coordinates parallel execution
-4. **Result Combination**: 
-   - Success: Stamped + classified PDF saved to `classificationstorage`
-   - Partial: Best available result saved with appropriate status
-5. **Single WMT Update**: One database transaction with combined results from both services
-6. **Cleanup**: Source files deleted after successful processing
+Verdict: 95/100
 
-## Business Logic Preservation
+### Common Issues```
 
-The unified function maintains and enhances all original business logic:
+- **No file_id**: UUID generated automatically
 
-### Enhanced from document-watermark-consumer:
-- CloudEvents v1.0 parsing (preserved)
-- PDF stamping with configurable parameters (preserved)
-- Source metadata preservation (enhanced with parallel processing info)
-- Exception API integration (enhanced with service categorization)
-- Dynamic destination path creation (optimized for unified workflow)
+- **Large PDFs**: Automatic chunking enabled### Health Check
 
-### Enhanced from documentclassificationconsumer:
-- PDF compression for large files (preserved)
-- Classification API integration with retry (preserved)
-- WMT authentication and workflow updates (enhanced with combined results)
-- SharePoint exception handling (enhanced with service-specific categorization)
-- Metadata JSON management (enhanced with parallel processing tracking)
-- File cleanup after processing (enhanced with parallel success validation)
+- **WMT errors**: Check authentication and field mappings```
 
-### New Unified Capabilities:
-- **Parallel Service Coordination**: Both services execute concurrently
-- **Combined Result Management**: Single output with both operations applied
-- **Intelligent Failure Handling**: Graceful degradation with partial success scenarios
-- **Enhanced Metadata**: Complete processing history and parallel execution tracking
-- **Optimized Performance**: Reduced total processing time through true parallelism
+GET http://localhost:7071/api/health
 
-## Performance Considerations
+## Project Structure```
 
-- **True Parallel Processing**: Both services execute simultaneously, not sequentially
-- **Optimized Resource Usage**: Single function instance handles both operations
-- **Reduced Queue Overhead**: Single queue trigger eliminates intermediate messaging
-- **Enhanced Throughput**: Significantly faster total processing times
-- **Intelligent Scaling**: Function scales based on single queue depth
-- **Memory Efficiency**: Shared resource utilization for both services
-- **Advanced Timeout Handling**: Service-specific timeouts with parallel coordination
-- **Enhanced Retry Logic**: Exponential backoff for transient failures in both services
-- **Optimized Memory Management**: Efficient blob streaming and cleanup for parallel operations
 
-## Migration from Sequential Architecture
 
-### Key Changes
-- **Queue Architecture**: From two separate queues to single unified queue trigger
-- **Processing Model**: From sequential (stamping → classification) to true parallel execution
-- **Storage Flow**: From splittingstorage → stampedstorage → classificationstorage to splittingstorage → classificationstorage
-- **WMT Updates**: From separate updates per service to single combined update
-- **Error Handling**: Enhanced to handle parallel processing scenarios and partial successes
+```## 🔍 What Was Removed
 
-### Benefits
-- **50%+ Faster Processing**: Both services run concurrently instead of sequentially
-- **Simplified Architecture**: Single entry point reduces complexity
-- **Improved Reliability**: Better error handling with partial success scenarios
-- **Resource Optimization**: More efficient use of compute and storage resources
-- **Enhanced Monitoring**: Unified health checks and performance metrics
+One_consumer/
 
-### Backward Compatibility
-- All environment variables preserved (with some additions)
-- API endpoints remain the same
-- Health check and config endpoints enhanced but backward compatible
-- All business logic and external API integrations preserved
+├── function_app.py       # Main function logic### Unnecessary Files
 
-## Security
+├── config.py            # Configuration- ❌ `stamping_service.py` - Direct API calls instead
 
-- Function-level authentication for configuration endpoints
-- Secure credential management through Azure Key Vault integration
-- Connection string encryption
-- API key protection in environment variables
-- Managed identity support for Azure resource access
-- Enhanced audit logging for parallel processing operations
+├── requirements.txt     # Dependencies- ❌ `classification_service.py` - Direct API calls instead  
 
----
+├── host.json           # Function settings- ❌ `unified_processor.py` - Unnecessary wrapper
 
-## Version History
+└── local.settings.json # Environment variables- ❌ `shared_utils.py` - Over-engineered utilities
 
-**v2.0.0** - Unified Parallel Processing Architecture
-- Single queue trigger for both services
-- True parallel execution using asyncio
-- Combined result storage and single WMT updates
-- Enhanced error handling for partial success scenarios
-- Optimized performance and resource utilization
+```- ❌ `auth.py` - Simple inline authentication
 
-**v1.0.0** - Sequential Merged Architecture  
-- Two separate queue triggers
-- Sequential processing (stamping → classification)
-- Separate service implementations with shared utilities
+
+
+## Support### Unnecessary Containers
+
+- ❌ `stampedstorage` - No intermediate stamped files needed
+
+Contact the development team for assistance.- ❌ `resultstorage` - Results go directly to classification container  
+
+- ❌ `jsonfiles` - Metadata stored with blob, not separate files
+
+### Unnecessary Configuration
+- ❌ Multiple queue configurations
+- ❌ Legacy compatibility settings
+- ❌ Complex validation methods
+- ❌ Over-engineered logging utilities
+
+The simplified version does exactly what you need: **Single queue → Call both APIs → Store result → Done!** 🎯
