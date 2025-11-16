@@ -93,7 +93,7 @@ def process_document_fixed(msg: func.QueueMessage):
         
         try:
             result = loop.run_until_complete(
-                process_pdf_with_both_apis(blob_url, file_name, container_name, file_id)
+                process_pdf_with_both_apis(blob_url, file_name, container_name, file_id, blob_name)
             )
             
             if result['success']:
@@ -121,7 +121,7 @@ def process_document_fixed(msg: func.QueueMessage):
         logging.error(f'Document processing error: {str(e)}')
 
 
-async def process_pdf_with_both_apis(blob_url: str, file_name: str, container_name: str, file_id: str) -> dict:
+async def process_pdf_with_both_apis(blob_url: str, file_name: str, container_name: str, file_id: str, blob_name: str) -> dict:
     """Process PDF through stamping and classification APIs"""
     try:
         # Download existing transaction JSON from jsonfiles container
@@ -131,8 +131,14 @@ async def process_pdf_with_both_apis(blob_url: str, file_name: str, container_na
         else:
             logging.info(f"Retrieved existing transaction for file_id: {file_id}")
         
+        # Construct source PDF URL from splitting storage
+        blob_service_client = BlobServiceClient.from_connection_string(config.AZURE_WEB_JOBS_STORAGE)
+        source_blob_client = blob_service_client.get_blob_client(container=container_name, blob=blob_name)
+        source_pdf_url = source_blob_client.url
+        logging.info(f"Source PDF URL: {source_pdf_url}")
+        
         # Download PDF from blob storage
-        pdf_content = await download_blob(container_name, file_name)
+        pdf_content = await download_blob(container_name, blob_name)
         if not pdf_content:
             return {'success': False, 'error': 'Failed to download PDF'}
         
@@ -178,10 +184,18 @@ async def process_pdf_with_both_apis(blob_url: str, file_name: str, container_na
         if not final_url:
             return {'success': False, 'error': 'Failed to upload final PDF'}
         
-        # 6. Update WMT database with existing transaction and file_id
+        # 6. Call extraction API with the final PDF content
+        logging.info(f"Calling extraction API with PDF content")
+        extraction_data = await call_extraction_api(final_pdf_content, file_name, classification_data)
+        if extraction_data:
+            logging.info(f"✅ Extraction data received: {extraction_data}")
+        else:
+            logging.warning("⚠️ No extraction data received from API")
+        
+        # 7. Update WMT database with existing transaction, file_id, extraction data, and source PDF URL
         wmt_success = await update_wmt_database(
             file_name, classification_data, final_url, 
-            stamping_success, classification_success, file_id, existing_transaction
+            stamping_success, classification_success, file_id, existing_transaction, extraction_data, source_pdf_url
         )
         
         return {
@@ -627,7 +641,7 @@ async def call_classification_api_fixed(pdf_content: bytes, file_name: str) -> d
 
 
 def parse_classification_response_fixed(raw_response: dict) -> dict:
-    """Parse classification API response to extract relevant data"""
+    """Parse classification API response to extract relevant data - handles both old and new formats"""
     try:
         if not raw_response or 'json' not in raw_response:
             logging.warning("No 'json' key found in classification response")
@@ -640,18 +654,38 @@ def parse_classification_response_fixed(raw_response: dict) -> dict:
         
         classification_item = json_data[0]
         
-        # Extract relevant fields
-        category = classification_item.get('Predicted Category', '')
-        subcategory = classification_item.get('Predicted Subcategory', '')
-        verdict = classification_item.get('Evaluation Verdict', '')
+        # Handle new format: Predicted Category can be dict or string
+        predicted_category = classification_item.get('Predicted Category', '')
+        if isinstance(predicted_category, dict):
+            # New format: {"Court Summons and Complaints (Accepted)": 95, "Hearing Notices": 95}
+            # Get all categories as comma-separated string
+            categories = list(predicted_category.keys())
+            category = ', '.join(categories)
+            # Get highest confidence score
+            confidence = max(predicted_category.values()) if predicted_category else 0
+        else:
+            # Old format: simple string
+            category = predicted_category
+            # Try to parse confidence from verdict for old format
+            verdict = classification_item.get('Evaluation Verdict', '')
+            confidence = 0
+            try:
+                if verdict and '/' in verdict:
+                    confidence = float(verdict.split('/')[0])
+            except (ValueError, IndexError):
+                logging.warning(f"Could not parse confidence from verdict: {verdict}")
         
-        # Parse confidence from verdict (e.g., "95/100" -> 95)
-        confidence = 0
-        try:
-            if verdict and '/' in verdict:
-                confidence = float(verdict.split('/')[0])
-        except (ValueError, IndexError):
-            logging.warning(f"Could not parse confidence from verdict: {verdict}")
+        # Handle new format: Predicted Subcategory can be list or string
+        predicted_subcategory = classification_item.get('Predicted Subcategory', '')
+        if isinstance(predicted_subcategory, list):
+            # New format: ["Conciliation Court Summons", "Notice of Remote Zoom Hearing"]
+            subcategory = ', '.join(predicted_subcategory)
+        else:
+            # Old format: simple string
+            subcategory = predicted_subcategory
+        
+        # Create verdict string from confidence for consistency
+        verdict = f"{int(confidence)}/100" if confidence > 0 else classification_item.get('Evaluation Verdict', '')
         
         # Create normalized result
         normalized_result = {
@@ -661,9 +695,11 @@ def parse_classification_response_fixed(raw_response: dict) -> dict:
             'verdict': verdict,
             'file_name': classification_item.get('File Name', ''),
             'project': classification_item.get('Project', ''),
-            'evaluation_notes': classification_item.get('Evaluation Notes', ''),
+            'evaluation_notes': classification_item.get('LLM Evaluation Notes', '') or classification_item.get('Evaluation Notes', ''),
             'classifier_reasoning': classification_item.get('Classifier Reasoning', ''),
             'classifier_keywords': classification_item.get('Classifier Keywords', ''),
+            'predicted_category_details': predicted_category if isinstance(predicted_category, dict) else None,
+            'candidate_category': classification_item.get('Candidate Category', {}),
             'raw_response': raw_response
         }
         
@@ -672,6 +708,53 @@ def parse_classification_response_fixed(raw_response: dict) -> dict:
         
     except Exception as e:
         logging.error(f"Error parsing classification response: {str(e)}")
+        return None
+
+
+async def call_extraction_api(pdf_content: bytes, file_name: str, classification_data: dict = None) -> dict:
+    """Call extraction API to extract document information"""
+    try:
+        logging.info(f"Calling extraction API for: {file_name}")
+        
+        # Determine category for extraction API
+        # Use first classified category if available, otherwise use "Others"
+        category = "Others"
+        if classification_data:
+            # Get first category from classification result
+            cat_text = classification_data.get('category', '')
+            if cat_text:
+                # If multiple categories are comma-separated, use the first one
+                category = cat_text.split(',')[0].strip()
+        
+        logging.info(f"Extraction API - Category: {category}")
+        logging.info(f"Extraction API - File size: {len(pdf_content) / (1024 * 1024):.2f} MB")
+        
+        timeout = aiohttp.ClientTimeout(total=config.EXTRACTION_API_TIMEOUT)
+        
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            # Prepare form data with category and PDF file content (like Postman)
+            data = aiohttp.FormData()
+            data.add_field('Category', category)  # Note: Capital 'C' as shown in Postman
+            data.add_field('file', pdf_content, filename=file_name, content_type='application/pdf')
+            
+            logging.info(f"Sending extraction API request to: {config.EXTRACTION_API_URL}")
+            
+            async with session.post(config.EXTRACTION_API_URL, data=data) as response:
+                if response.status == 200:
+                    extraction_result = await response.json()
+                    logging.info(f"✅ Extraction API successful for {file_name}")
+                    logging.info(f"Extracted data: {extraction_result}")
+                    return extraction_result
+                else:
+                    error_text = await response.text()
+                    logging.warning(f"Extraction API error {response.status}: {error_text}")
+                    return None
+                    
+    except asyncio.TimeoutError:
+        logging.warning(f"Extraction API timeout for {file_name}")
+        return None
+    except Exception as e:
+        logging.error(f"Extraction API call failed: {str(e)}")
         return None
 
 
@@ -808,7 +891,8 @@ async def upload_final_pdf(pdf_content: bytes, file_name: str, classification_da
 
 
 async def update_wmt_database(file_name: str, classification_data: dict, final_url: str, 
-                            stamped: bool, classified: bool, file_id: str, existing_transaction: dict = None) -> bool:
+                            stamped: bool, classified: bool, file_id: str, existing_transaction: dict = None, 
+                            extraction_data: dict = None, source_pdf_url: str = None) -> bool:
     """Update existing WMT transaction with new classification data, or create new if none exists"""
     try:
         if not config.TRANSACTION_URL:
@@ -895,15 +979,43 @@ async def update_wmt_database(file_name: str, classification_data: dict, final_u
                 updated_transaction['template_info'] = {}
             
             if classification_data:
+                # Convert category to array format with confidence scores
+                predicted_category_details = classification_data.get('predicted_category_details', {})
+                if predicted_category_details:
+                    # Format: [{"answer": 90}, {"stipulations": 85}]
+                    system_identified_categories = [
+                        {cat: int(conf)} for cat, conf in predicted_category_details.items()
+                    ]
+                else:
+                    # Fallback: single category with confidence
+                    category = classification_data.get('category', '')
+                    confidence = classification_data.get('confidence', 0)
+                    system_identified_categories = [{category: int(confidence)}] if category else []
+                
                 # Update template_info with classification results
-                updated_transaction['template_info']['system_identified_document_category'] = classification_data.get('category', '')
-                updated_transaction['template_info']['category_confidence_score'] = str(classification_data.get('confidence', ''))
+                updated_transaction['template_info']['system_identified_document_category'] = system_identified_categories
+                updated_transaction['template_info']['user_selected_document_category'] = ""
                 updated_transaction['template_info']['stamped_split_pdf_file_url'] = final_url if stamped else updated_transaction['template_info'].get('stamped_split_pdf_file_url', '')
-                updated_transaction['template_info']['extracted_split_pdf_file_url'] = final_url
+                updated_transaction['template_info']['extracted_split_pdf_file_url'] = source_pdf_url if source_pdf_url else updated_transaction['template_info'].get('extracted_split_pdf_file_url', '')
                 
                 # Add subcategory if available
                 if classification_data.get('subcategory'):
                     updated_transaction['template_info']['subcategory'] = classification_data.get('subcategory', '')
+            
+            # Add extracted information from extraction API (outside classification_data check)
+            if extraction_data:
+                logging.info(f"Adding extraction data to template_info: {extraction_data}")
+                updated_transaction['template_info']['extracted_information'] = extraction_data
+            else:
+                logging.warning("No extraction_data available, adding empty extracted_information structure")
+                updated_transaction['template_info']['extracted_information'] = {
+                    "PlaintiffName": "",
+                    "DefendantName": "",
+                    "CaseNumber": "",
+                    "FileNumber": "",
+                    "Address": "",
+                    "DefendantType": ""
+                }
             
             # Update processing status flags
             updated_transaction['is_stamped'] = stamped
@@ -923,13 +1035,28 @@ async def update_wmt_database(file_name: str, classification_data: dict, final_u
             logging.info(f"Config CLIENT_NAME value: '{config.CLIENT_NAME}'")
             logging.info(f"File name for title: '{file_name}'")
             
+            # Convert category to array format with confidence scores
+            if classification_data:
+                predicted_category_details = classification_data.get('predicted_category_details', {})
+                if predicted_category_details:
+                    # Format: [{"answer": 90}, {"stipulations": 85}]
+                    system_identified_categories = [
+                        {cat: int(conf)} for cat, conf in predicted_category_details.items()
+                    ]
+                else:
+                    # Fallback: single category with confidence
+                    category = classification_data.get('category', '')
+                    confidence = classification_data.get('confidence', 0)
+                    system_identified_categories = [{category: int(confidence)}] if category else []
+            else:
+                system_identified_categories = []
+            
             # Build template_info structure
             template_info = {
-                "system_identified_document_category": classification_data.get('category', '') if classification_data else '',
+                "system_identified_document_category": system_identified_categories,
                 "user_selected_document_category": "",
-                "category_confidence_score": str(classification_data.get('confidence', '')) if classification_data else '',
                 "original_bulkscan_pdf_url": "",
-                "extracted_split_pdf_file_url": final_url,
+                "extracted_split_pdf_file_url": source_pdf_url if source_pdf_url else "",
                 "stamped_split_pdf_file_url": final_url if stamped else "",
                 "output_split_files_container_name": config.STAMPED_CONTAINER,
                 "stamped_documents_container_name": config.STAMPED_CONTAINER,
@@ -937,12 +1064,36 @@ async def update_wmt_database(file_name: str, classification_data: dict, final_u
                 "split_identifiers_provided_by_user": [],
                 "classification_identifiers_provided_by_user": [],
                 "extracted_page_numbers_from_ocr": [],
-                "manually_selected_page_numbers_by_user": []
+                "manually_selected_page_numbers_by_user": [],
+                "rejected_split_ranges": []
             }
             
             # Add subcategory if available
             if classification_data and classification_data.get('subcategory'):
                 template_info['subcategory'] = classification_data.get('subcategory', '')
+            
+            # Add user_selected_category if available
+            if classification_data and classification_data.get('category'):
+                # Extract category names from predicted_category_details
+                if predicted_category_details:
+                    template_info['user_selected_category'] = list(predicted_category_details.keys())
+                else:
+                    template_info['user_selected_category'] = [classification_data.get('category', '')]
+            
+            # Add extracted information from extraction API
+            if extraction_data:
+                logging.info(f"Adding extraction data to template_info (CREATE mode): {extraction_data}")
+                template_info['extracted_information'] = extraction_data
+            else:
+                logging.warning("No extraction_data available, adding empty extracted_information structure (CREATE mode)")
+                template_info['extracted_information'] = {
+                    "PlaintiffName": "",
+                    "DefendantName": "",
+                    "CaseNumber": "",
+                    "FileNumber": "",
+                    "Address": "",
+                    "DefendantType": ""
+                }
             
             # Create new transaction
             updated_transaction = {
