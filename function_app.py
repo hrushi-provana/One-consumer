@@ -951,6 +951,20 @@ async def update_wmt_database(file_name: str, classification_data: dict, final_u
         # Get current datetime
         current_datetime = datetime.utcnow().isoformat()
         
+        # Dump existing transaction to local JSON file for validation (before update)
+        # if existing_transaction:
+        #     try:
+        #         validation_file_name = f"{file_id}_existing_payload_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.json"
+        #         validation_file_path = os.path.join(os.getcwd(), validation_file_name)
+        #         
+        #         existing_json = json.dumps(existing_transaction, indent=2, default=str)
+        #         with open(validation_file_path, 'w', encoding='utf-8') as f:
+        #             f.write(existing_json)
+        #         
+        #         logging.info(f"✅ Existing payload dumped to local file: {validation_file_path}")
+        #     except Exception as dump_error:
+        #         logging.warning(f"Failed to dump existing payload to local file: {str(dump_error)}")
+        
         if existing_transaction:
             # UPDATE MODE: Start with existing transaction data
             logging.info("UPDATE MODE: Updating existing transaction")
@@ -974,10 +988,29 @@ async def update_wmt_database(file_name: str, classification_data: dict, final_u
             else:
                 updated_transaction['file_completion_date'] = None
             
-            # Update classification results in template_info
+            # PRESERVE existing template_info and only update classification-specific fields
             if 'template_info' not in updated_transaction or not isinstance(updated_transaction['template_info'], dict):
-                updated_transaction['template_info'] = {}
+                # Initialize with empty structure if missing
+                updated_transaction['template_info'] = {
+                    "system_identified_document_category": [],
+                    "user_selected_document_category": "",
+                    "original_bulkscan_pdf_url": "",
+                    "extracted_split_pdf_file_url": "",
+                    "stamped_split_pdf_file_url": "",
+                    "output_split_files_container_name": "",
+                    "stamped_documents_container_name": "",
+                    "document_classification_container_name": "",
+                    "split_identifiers_provided_by_user": [],
+                    "classification_identifiers_provided_by_user": [],
+                    "extracted_page_numbers_from_ocr": [],
+                    "manually_selected_page_numbers_by_user": [],
+                    "rejected_split_ranges": [],
+                    "subcategory": "",
+                    "user_selected_category": [],
+                    "extracted_information": {}
+                }
             
+            # Only update classification-related fields
             if classification_data:
                 # Convert category to array format with confidence scores
                 predicted_category_details = classification_data.get('predicted_category_details', {})
@@ -992,30 +1025,28 @@ async def update_wmt_database(file_name: str, classification_data: dict, final_u
                     confidence = classification_data.get('confidence', 0)
                     system_identified_categories = [{category: int(confidence)}] if category else []
                 
-                # Update template_info with classification results
+                # Update ONLY classification results - preserve all other existing metadata
                 updated_transaction['template_info']['system_identified_document_category'] = system_identified_categories
-                updated_transaction['template_info']['user_selected_document_category'] = ""
-                updated_transaction['template_info']['stamped_split_pdf_file_url'] = final_url if stamped else updated_transaction['template_info'].get('stamped_split_pdf_file_url', '')
-                updated_transaction['template_info']['extracted_split_pdf_file_url'] = source_pdf_url if source_pdf_url else updated_transaction['template_info'].get('extracted_split_pdf_file_url', '')
                 
                 # Add subcategory if available
                 if classification_data.get('subcategory'):
                     updated_transaction['template_info']['subcategory'] = classification_data.get('subcategory', '')
+                
+                # Update user_selected_category based on classification results
+                if predicted_category_details:
+                    updated_transaction['template_info']['user_selected_category'] = list(predicted_category_details.keys())
+                elif category:
+                    updated_transaction['template_info']['user_selected_category'] = [category]
             
-            # Add extracted information from extraction API (outside classification_data check)
+            # Update extracted information if provided
             if extraction_data:
-                logging.info(f"Adding extraction data to template_info: {extraction_data}")
+                logging.info(f"Updating extraction data in template_info: {extraction_data}")
                 updated_transaction['template_info']['extracted_information'] = extraction_data
-            else:
-                logging.warning("No extraction_data available, adding empty extracted_information structure")
-                updated_transaction['template_info']['extracted_information'] = {
-                    "PlaintiffName": "",
-                    "DefendantName": "",
-                    "CaseNumber": "",
-                    "FileNumber": "",
-                    "Address": "",
-                    "DefendantType": ""
-                }
+            
+            # Update stamped_split_pdf_file_url with final_pdf_url
+            if final_url:
+                updated_transaction['template_info']['stamped_split_pdf_file_url'] = final_url
+                logging.info(f"Updated stamped_split_pdf_file_url in template_info: {final_url}")
             
             # Update processing status flags
             updated_transaction['is_stamped'] = stamped
@@ -1145,6 +1176,19 @@ async def update_wmt_database(file_name: str, classification_data: dict, final_u
         # Both UPDATE and CREATE MODE: Send data directly at root level
         # The WMT API appears to not properly handle nested 'transaction' object
         transaction_payload = updated_transaction
+        
+        # Dump updated transaction to local JSON file for validation (after update)
+        # try:
+        #     validation_file_name = f"{file_id}_updated_payload_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.json"
+        #     validation_file_path = os.path.join(os.getcwd(), validation_file_name)
+        #     
+        #     updated_json = json.dumps(transaction_payload, indent=2, default=str)
+        #     with open(validation_file_path, 'w', encoding='utf-8') as f:
+        #         f.write(updated_json)
+        #     
+        #     logging.info(f"✅ Updated payload dumped to local file: {validation_file_path}")
+        # except Exception as dump_error:
+        #     logging.warning(f"Failed to dump updated payload to local file: {str(dump_error)}")
         
         # Log the transaction update/create
         if existing_transaction:
